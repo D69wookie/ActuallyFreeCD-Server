@@ -7,7 +7,7 @@ ActuallyFreeCD Server is a free, server-based audio CD ripping application with 
 - FLAC and MP3 encoding
 - Fast, Automatic, and Secure ripping modes
 - MusicBrainz metadata lookup
-- CD-Text metadata
+- CD-Text metadata with availability indication
 - Manual metadata editing
 - Album artwork lookup
 - AccurateRip verification
@@ -15,17 +15,19 @@ ActuallyFreeCD Server is a free, server-based audio CD ripping application with 
 - Persistent rip logs
 - Browser reconnection to active rip sessions
 - Optical drive eject control
-- Output ownership and permission controls for shared storage
+- Retry of failed tracks
+- Configurable runtime user and group for shared storage
+- Automatic supplementary-group access for passed-through optical devices
 
 ## Container Image
 
 The current container image is:
 
 ```text
-ghcr.io/d69wookie/actuallyfreecd-server:0.9.0
+ghcr.io/d69wookie/actuallyfreecd-server:1.0.2
 ```
 
-The application listens on port:
+The application listens on container port:
 
 ```text
 8080
@@ -47,6 +49,8 @@ Example:
 volumes:
   - /mnt/tank/music:/music
 ```
+
+The application creates its own `.actuallyfreecd` directory beneath the music root for persistent application data such as drive settings and artwork.
 
 ## Optical Drive Access
 
@@ -78,25 +82,47 @@ devices:
 
 ActuallyFreeCD Server uses `/sys` information to correlate the optical block device with its matching SCSI generic device.
 
-## Environment Variables
+At startup, the container checks the group ownership of exposed block and character devices beneath `DEVICE_ROOT`. The application user is added to the required supplementary device groups before the server starts. This allows ActuallyFreeCD to run as the configured application user while retaining access to the optical drive.
 
-| Variable | Purpose | Typical Value |
+## Runtime User and Permissions
+
+Version 1.0.2 uses a runtime user/group model intended to work cleanly with shared storage and TrueNAS Community applications.
+
+The container performs its initial setup as root, creates or reuses the requested application UID/GID, discovers supplementary groups required for exposed optical devices, applies the configured umask, and then launches ActuallyFreeCD as the application user using `gosu`.
+
+The default runtime identity is:
+
+```text
+UID 568
+GID 568
+```
+
+On TrueNAS these normally correspond to the standard `apps` user and group.
+
+The default umask is:
+
+```text
+002
+```
+
+### Environment Variables
+
+| Variable | Purpose | Default / Typical Value |
 | --- | --- | --- |
 | `DEVICE_ROOT` | Root path used for passed-through optical devices | `/hostdev` |
 | `MUSIC_ROOT` | Music output path inside the container | `/music` |
-| `AFCD_OUTPUT_UID` | Optional UID to apply to created output files | host/user UID |
-| `AFCD_OUTPUT_GID` | Optional GID to apply to created output files | shared media GID |
-| `AFCD_DIR_MODE` | Permissions for newly created directories | `0775` |
-| `AFCD_FILE_MODE` | Permissions for newly created files | `0664` |
-
-If `AFCD_OUTPUT_UID` or `AFCD_OUTPUT_GID` is not required, it can be omitted.
+| `USER_ID` | UID used to run ActuallyFreeCD and own created files | `568` |
+| `GROUP_ID` | Primary GID used to run ActuallyFreeCD and own created files | `568` |
+| `UMASK` | Process umask applied before the server starts | `002` |
 
 ## Example Docker Compose
+
+For a manual Docker installation on a Linux host:
 
 ```yaml
 services:
   actuallyfreecd:
-    image: ghcr.io/d69wookie/actuallyfreecd-server:0.9.0
+    image: ghcr.io/d69wookie/actuallyfreecd-server:1.0.2
     container_name: actuallyfreecd
     restart: unless-stopped
     ports:
@@ -104,8 +130,9 @@ services:
     environment:
       DEVICE_ROOT: /hostdev
       MUSIC_ROOT: /music
-      AFCD_DIR_MODE: "0775"
-      AFCD_FILE_MODE: "0664"
+      USER_ID: "568"
+      GROUP_ID: "568"
+      UMASK: "002"
     devices:
       - /dev/sr0:/hostdev/sr0
       - /dev/sg8:/hostdev/sg8
@@ -113,28 +140,23 @@ services:
       - /mnt/tank/music:/music
 ```
 
-Adjust the storage path and optical device names for your system.
+Adjust the storage path, runtime UID/GID, and optical device names for your system.
 
-## TrueNAS Notes
+## TrueNAS
 
-When installing ActuallyFreeCD Server on TrueNAS:
+ActuallyFreeCD Server is designed to run as a TrueNAS Community application as well as through a manual Docker deployment.
+
+For a TrueNAS installation:
 
 1. Select persistent storage for the `/music` path.
 2. Identify the optical drive and matching SCSI generic device using `lsscsi -g`.
-3. Pass both devices into the container.
-4. Map the host devices beneath `/hostdev`.
-5. If the music dataset is also used by SMB, Plex, or other applications, configure `AFCD_OUTPUT_GID` to match the shared media group if required.
-6. Choose directory and file modes that suit the permissions on the destination dataset.
+3. Pass both devices to the application beneath `/hostdev`.
+4. Normally leave the application User ID and Group ID at the TrueNAS `apps` defaults (`568:568`).
+5. Configure the destination dataset/ACL so the `apps` user or group has the access required for your storage and SMB setup.
 
-For example, a shared media setup may use:
+ActuallyFreeCD does not require a separate configurable output group or post-rip ownership change. Files are created directly by the configured runtime user/group.
 
-```text
-AFCD_OUTPUT_GID=3001
-AFCD_DIR_MODE=2775
-AFCD_FILE_MODE=0664
-```
-
-Use values appropriate for your own TrueNAS permissions and dataset ACLs.
+The TrueNAS Community catalogue may temporarily contain an earlier application version while a newer server release is awaiting catalogue review and merge. The server repository and container image version shown above identify the current upstream release.
 
 ## Metadata
 
@@ -144,6 +166,8 @@ ActuallyFreeCD Server supports:
 - CD-Text
 - Manual metadata entry
 
+The metadata source is explicitly selectable. Detecting CD-Text does not automatically switch the selected metadata source. When a disc is loaded, the interface indicates whether CD-Text is available.
+
 MusicBrainz and artwork lookup require internet access. CD-Text and manual metadata entry can still be used without MusicBrainz.
 
 ## AccurateRip
@@ -151,6 +175,10 @@ MusicBrainz and artwork lookup require internet access. CD-Text and manual metad
 ActuallyFreeCD Server can verify ripped audio against AccurateRip when a matching disc is available in the AccurateRip database.
 
 AccurateRip verification requires internet access.
+
+## Failed Track Retry
+
+If one or more tracks fail during a rip, ActuallyFreeCD identifies the failed tracks when the job completes. The **Retry Failed** function selects and retries only those failed tracks rather than requiring the entire disc to be ripped again.
 
 ## Browser Access
 
@@ -161,6 +189,8 @@ http://<server-ip>:8080
 ```
 
 If a different host port is mapped to container port `8080`, use that host port instead.
+
+For a TrueNAS Community installation, use the host port configured in the application settings.
 
 ## Releases
 
