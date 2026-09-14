@@ -146,15 +146,32 @@ Adjust the storage path, runtime UID/GID, and optical device names for your syst
 
 ActuallyFreeCD Server is designed to run as a TrueNAS Community application as well as through a manual Docker deployment.
 
-For a TrueNAS installation:
+### Recommended TrueNAS Storage Setup
 
-1. Select persistent storage for the `/music` path.
+For the simplest TrueNAS installation, create the destination dataset **before** installing ActuallyFreeCD and select the **Apps** dataset preset.
+
+1. Open **Datasets** in TrueNAS and select the pool where the ripped music will be stored.
+2. Click **Add Dataset**.
+3. Give the dataset a name such as `CD_Rips`.
+4. Select **Apps** as the **Dataset Preset**.
+5. Save the dataset.
+6. During ActuallyFreeCD installation, select that dataset as the host path for **Music Storage**.
+
+The TrueNAS Apps preset provides the ACL required for the standard TrueNAS application identity (UID 568) to write to the dataset. No manual UID/GID ACL entry is required when using this setup.
+
+This configuration has been tested with ActuallyFreeCD 1.0.2 using a freshly created Apps-preset dataset. The application ripped directly to the new dataset without any manual permission changes. The same dataset was then shared using SMB, where ripped content could be renamed and folders could be created and deleted successfully.
+
+### TrueNAS Application Setup
+
+1. Create the destination music dataset using the **Apps** preset as described above.
 2. Identify the optical drive and matching SCSI generic device using `lsscsi -g`.
-3. Pass both devices to the application beneath `/hostdev`.
-4. Normally leave the application User ID and Group ID at the TrueNAS `apps` defaults (`568:568`).
-5. Configure the destination dataset/ACL so the `apps` user or group has the access required for your storage and SMB setup.
+3. Select the dataset as the host path for `/music`.
+4. Pass both optical devices to the application beneath `/hostdev`.
+5. Normally leave the application User ID and Group ID at the TrueNAS `apps` defaults (`568:568`).
 
-ActuallyFreeCD does not require a separate configurable output group or post-rip ownership change. Files are created directly by the configured runtime user/group.
+ActuallyFreeCD does not require a separate configurable output group or post-rip ownership change. Files are created directly by the configured runtime identity, while TrueNAS dataset ACLs control access to the shared storage.
+
+If an existing dataset is used instead of a new **Apps**-preset dataset, its ACL must allow the TrueNAS application identity (normally UID 568) to write to it.
 
 The TrueNAS Community catalogue may temporarily contain an earlier application version while a newer server release is awaiting catalogue review and merge. The server repository and container image version shown above identify the current upstream release.
 
