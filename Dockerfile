@@ -1,4 +1,4 @@
-FROM debian:bookworm AS lame-builder
+FROM debian:trixie AS lame-builder
 
 RUN apt-get update && \
     apt-get install -y \
@@ -20,13 +20,13 @@ RUN cd /tmp && \
     make install
 
 
-FROM debian:bookworm
+FROM debian:trixie
 
 RUN apt-get update && \
     apt-get install -y \
         python3 \
         python3-pip \
-        cdparanoia \
+        cd-paranoia \
         libcdio-utils \
         flac \
         udev \
@@ -34,6 +34,8 @@ RUN apt-get update && \
         gosu \
         passwd \
     && rm -rf /var/lib/apt/lists/*
+
+RUN ln -s /usr/bin/cd-paranoia /usr/local/bin/cdparanoia
 
 COPY --from=lame-builder /opt/lame/bin/lame /usr/local/bin/lame
 

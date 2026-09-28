@@ -21,6 +21,8 @@ VALID_RIP_MODES = {
 CD_AUDIO_BYTES_PER_SECTOR = 2352
 
 CDPARANOIA_STALL_TIMEOUT_SECONDS = 90
+CDPARANOIA_COMPLETION_TIMEOUT_SECONDS = 10
+CDPARANOIA_COMPLETION_TOLERANCE_SECTORS = 16
 CDPARANOIA_POLL_SECONDS = 0.20
 
 
@@ -247,10 +249,36 @@ def _run_cdparanoia(
             if size != last_size:
                 last_size = size
                 last_growth_time = time.monotonic()
-            elif time.monotonic() - last_growth_time >= CDPARANOIA_STALL_TIMEOUT_SECONDS:
+            elif (
+                expected_bytes > 0
+                and size >= (
+                    expected_bytes
+                    - (
+                        CDPARANOIA_COMPLETION_TOLERANCE_SECTORS
+                        * CD_AUDIO_BYTES_PER_SECTOR
+                    )
+                )
+            ):
+                if (
+                    time.monotonic() - last_growth_time
+                    >= CDPARANOIA_COMPLETION_TIMEOUT_SECONDS
+                ):
+                    _terminate_process(process)
+                    raise RuntimeError(
+                        "CD read reached the end-of-track tolerance "
+                        "but cdparanoia did not exit within "
+                        f"{CDPARANOIA_COMPLETION_TIMEOUT_SECONDS} seconds. "
+                        f"WAV size: {size} bytes; "
+                        f"expected: {expected_bytes} bytes; "
+                        f"shortfall: {max(0, expected_bytes - size)} bytes."
+                    )
+            elif (
+                time.monotonic() - last_growth_time
+                >= CDPARANOIA_STALL_TIMEOUT_SECONDS
+            ):
                 _terminate_process(process)
                 raise RuntimeError(
-                    "CD read stalled — no audio data was written "
+                    "CD read stalled - no audio data was written "
                     f"for {CDPARANOIA_STALL_TIMEOUT_SECONDS} seconds."
                 )
 
@@ -553,6 +581,7 @@ def rip_track_to_wav(
 
     AUTOMATIC
         First Fast (-Z) extraction.
+        If the extraction itself fails: fall back to Secure.
         If AccurateRip confirms it: accept.
         Otherwise perform a second Fast extraction.
 
@@ -737,25 +766,123 @@ def rip_track_to_wav(
             f"{track_number:02d}"
         )
 
-        first_fast = (
-            _extract_pass(
-                device=device,
-                disc=disc,
-                track_number=
-                    track_number,
-                output_path=
-                    first_fast_path,
-                fast=True,
-                read_offset_samples=
-                    read_offset_samples,
-                cancel_event=
-                    cancel_event,
-                progress_callback=
-                    progress_callback,
-                process_callback=
-                    process_callback,
+        try:
+            first_fast = (
+                _extract_pass(
+                    device=device,
+                    disc=disc,
+                    track_number=
+                        track_number,
+                    output_path=
+                        first_fast_path,
+                    fast=True,
+                    read_offset_samples=
+                        read_offset_samples,
+                    cancel_event=
+                        cancel_event,
+                    progress_callback=
+                        progress_callback,
+                    process_callback=
+                        process_callback,
+                )
             )
-        )
+        except RipCancelled:
+            raise
+        except Exception as exc:
+            if mode == RIP_MODE_FAST:
+                raise
+
+            first_error = str(exc)
+
+            report[
+                "automatic_first_pass"
+            ] = {
+                "error":
+                    first_error,
+            }
+
+            report["passes"].append(
+                {
+                    "name":
+                        "fast1",
+
+                    "error":
+                        first_error,
+                }
+            )
+
+            status(
+                f"Fast read 1 failed for track "
+                f"{track_number:02d}; "
+                "falling back to Secure"
+            )
+
+            if progress_callback is not None:
+                progress_callback(
+                    0.0
+                )
+
+            secure_result = (
+                _extract_pass(
+                    device=device,
+                    disc=disc,
+                    track_number=
+                        track_number,
+                    output_path=
+                        secure_path,
+                    fast=False,
+                    read_offset_samples=
+                        read_offset_samples,
+                    cancel_event=
+                        cancel_event,
+                    progress_callback=
+                        progress_callback,
+                    process_callback=
+                        process_callback,
+                )
+            )
+
+            secure_verification = (
+                _verify_pass(
+                    track_number,
+                    secure_result,
+                    accurate_rip_lookup,
+                )
+            )
+
+            report["passes"].append(
+                {
+                    "name":
+                        "secure_fallback",
+
+                    "crc":
+                        secure_result[
+                            "crc"
+                        ],
+
+                    "verification":
+                        secure_verification,
+                }
+            )
+
+            report[
+                "actual_mode"
+            ] = RIP_MODE_SECURE
+
+            report[
+                "used_secure_fallback"
+            ] = True
+
+            report[
+                "accuraterip"
+            ] = secure_verification
+
+            shutil.move(
+                str(secure_path),
+                str(output_path),
+            )
+
+            return report
 
         first_verification = (
             _verify_pass(

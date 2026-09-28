@@ -1646,8 +1646,47 @@ function updateTrackStatus(
 
     if (cell) {
 
-        cell.textContent =
+        const text =
             status || "";
+
+        cell.textContent =
+            "";
+
+        const verifiedMatch =
+            text.match(
+                /^(AccurateRip )✓(.*)$/
+            );
+
+        if (verifiedMatch) {
+
+            cell.append(
+                verifiedMatch[1]
+            );
+
+            const tick =
+                document.createElement(
+                    "span"
+                );
+
+            tick.textContent =
+                "✓";
+
+            tick.style.color =
+                "#16803a";
+
+            tick.style.fontWeight =
+                "700";
+
+            cell.append(
+                tick,
+                verifiedMatch[2]
+            );
+
+            return;
+        }
+
+        cell.textContent =
+            text;
     }
 }
 

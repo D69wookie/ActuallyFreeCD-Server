@@ -812,6 +812,40 @@ select {
 }
 
 
+/* TRACK RESULT COLOURS */
+
+.track-status-ar-verified {
+    color: #17833b;
+    font-weight: 600;
+}
+
+.track-status-ar-verified::before {
+    content: "✓ ";
+}
+
+.track-status-ar-unverified {
+    color: #b06b00;
+    font-weight: 600;
+}
+
+.track-status-ar-unverified::before {
+    content: "? ";
+}
+
+.track-status-ar-unavailable {
+    color: #777777;
+}
+
+.track-status-failed {
+    color: #c62828;
+    font-weight: 600;
+}
+
+.track-status-failed::before {
+    content: "✕ ";
+}
+
+
 /* ========================================================== */
 /* RIP PANEL */
 /* ========================================================== */

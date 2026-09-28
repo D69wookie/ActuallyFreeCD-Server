@@ -29,7 +29,7 @@ from musicbrainz import lookup_disc
 
 app = Flask(__name__)
 
-SERVER_VERSION = "1.0.2"
+SERVER_VERSION = "1.0.4"
 
 MUSIC_ROOT = Path(
     os.environ.get(
@@ -3087,7 +3087,7 @@ def rip_worker(
         )
 
         job["message"] = (
-            f"Rip complete — "
+            f"Rip complete - "
             f"{total_tracks} track"
             f"{'' if total_tracks == 1 else 's'}"
         )
@@ -3138,7 +3138,7 @@ def rip_worker(
         ] = None
 
         job["message"] = (
-            "Rip cancelled — "
+            "Rip cancelled - "
             "completed tracks were kept."
         )
 
@@ -3149,7 +3149,7 @@ def rip_worker(
             job["stage"] = "cancelled"
             job["current_track"] = None
             job["error"] = None
-            job["message"] = "Rip cancelled — completed tracks were kept."
+            job["message"] = "Rip cancelled - completed tracks were kept."
             for track in job["tracks"]:
                 if track.get("status") not in ("Complete", "Completed"):
                     track["status"] = "Cancelled"
