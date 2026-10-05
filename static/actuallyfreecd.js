@@ -10,6 +10,12 @@ let currentDriveReadOffset = 0;
 let currentRipJobId = null;
 let lastFinishedRipJob = null;
 let ripPollTimer = null;
+
+// Automatic disc-change detection.
+let discDetectionTimer = null;
+let discDetectionBusy = false;
+let lastDiscDetectionSignature = null;
+
 let metadataRequestGeneration = 0;
 let cdTextProbeGeneration = 0;
 
@@ -1191,9 +1197,7 @@ function setRipControlsRunning(
     readDiscButton.disabled =
         running;
 
-    ejectButton.disabled =
-        running
-        || !currentDrive;
+    updateEjectButtonState();
 
     driveSettingsButton.disabled =
         running
@@ -1974,6 +1978,16 @@ function closeFolderBrowser(){folderBrowserModal.hidden=true;}
 async function createFolderFromBrowser(){const name=window.prompt("New folder name:");if(!name)return;const r=await fetch("/api/music-folders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({parent:folderBrowserCurrentPath,name})});const d=await r.json();if(!r.ok){alert(d.error||"Unable to create folder");return;}await loadFolderBrowser(d.path);}
 
 
+function updateEjectButtonState() {
+
+    ejectButton.disabled =
+        (
+            !currentDrive
+            || currentRipJobId !== null
+        );
+}
+
+
 async function ejectCurrentDisc(
     quiet = false
 ) {
@@ -2054,13 +2068,159 @@ async function ejectCurrentDisc(
     }
     finally {
 
-        ejectButton.disabled =
-            (
-                !currentDrive
-                || currentRipJobId
-                !== null
-            );
+        updateEjectButtonState();
     }
+}
+
+
+/* ============================================================
+   AUTOMATIC DISC DETECTION
+   ============================================================ */
+
+async function pollForDiscChange() {
+
+    if (
+        document.hidden
+        || currentRipJobId
+        || discDetectionBusy
+        || !currentDrive
+    ) {
+        return;
+    }
+
+    discDetectionBusy = true;
+
+    try {
+
+        const response =
+            await fetch(
+                `/api/drives/${
+                    encodeURIComponent(
+                        currentDrive.id
+                    )
+                }/media-status`,
+                {
+                    cache: "no-store"
+                }
+            );
+
+        if (!response.ok) {
+            return;
+        }
+
+        const data =
+            await response.json();
+
+        const signature =
+            `${data.status_code}|${data.status}`;
+
+        if (
+            lastDiscDetectionSignature
+            === null
+        ) {
+            lastDiscDetectionSignature =
+                signature;
+
+            return;
+        }
+
+        if (
+            signature
+            === lastDiscDetectionSignature
+        ) {
+            return;
+        }
+
+        const previousSignature =
+            lastDiscDetectionSignature;
+
+        lastDiscDetectionSignature =
+            signature;
+
+        console.debug(
+            "Optical media state changed:",
+            previousSignature,
+            "->",
+            signature
+        );
+
+        // A physical media-state change occurred.
+        // Re-read only the selected drive's media.
+        await readCurrentDisc();
+
+    }
+    catch (error) {
+
+        console.debug(
+            "Automatic disc detection check failed:",
+            error
+        );
+
+    }
+    finally {
+
+        discDetectionBusy = false;
+    }
+}
+
+
+async function initialiseDiscDetectionState() {
+
+    if (!currentDrive) {
+        lastDiscDetectionSignature =
+            null;
+
+        return;
+    }
+
+    try {
+
+        const response =
+            await fetch(
+                `/api/drives/${
+                    encodeURIComponent(
+                        currentDrive.id
+                    )
+                }/media-status`,
+                {
+                    cache: "no-store"
+                }
+            );
+
+        if (!response.ok) {
+            return;
+        }
+
+        const data =
+            await response.json();
+
+        lastDiscDetectionSignature =
+            `${data.status_code}|${data.status}`;
+
+    }
+    catch (error) {
+
+        console.debug(
+            "Unable to initialise disc detection state:",
+            error
+        );
+    }
+}
+
+
+function startDiscDetection() {
+
+    if (discDetectionTimer !== null) {
+        return;
+    }
+
+    initialiseDiscDetectionState();
+
+    discDetectionTimer =
+        window.setInterval(
+            pollForDiscChange,
+            2000
+        );
 }
 
 
@@ -2230,16 +2390,7 @@ async function loadDrives() {
         updateRipButtonState();
     }
 
-    ejectButton.disabled =
-        (
-            !currentDrive
-            || currentRipJobId
-            !== null
-            || !(
-                currentDrive.disc
-                && currentDrive.disc.present
-            )
-        );
+    updateEjectButtonState();
 
 }
 
@@ -2287,59 +2438,196 @@ async function selectDrive(
             currentDrive
         );
 
+    updateEjectButtonState();
+
     await loadDriveSettings();
 
-    const disc =
-        currentDrive.disc
-        || {};
+    await readCurrentDisc();
+}
+
+
+async function readCurrentDisc() {
 
     if (
-        !disc.present
-        || !disc.audio
+        !currentDrive
+        || currentRipJobId
     ) {
+        return;
+    }
+
+    ++cdTextProbeGeneration;
+
+    setCdTextIndicator(
+        "unknown",
+        "CD-Text status unknown"
+    );
+
+    clearMetadata();
+
+    currentTracks = [];
+    renderTracks();
+
+    discStatus.textContent =
+        "Checking disc...";
+
+    ripStatus.textContent =
+        "Checking media...";
+
+    try {
+
+        const statusResponse =
+            await fetch(
+                `/api/drives/${
+                    encodeURIComponent(
+                        currentDrive.id
+                    )
+                }/media-status`,
+                {
+                    cache: "no-store"
+                }
+            );
+
+        if (!statusResponse.ok) {
+            throw new Error(
+                `Media status returned ${
+                    statusResponse.status
+                }`
+            );
+        }
+
+        const mediaStatus =
+            await statusResponse.json();
+
+        lastDiscDetectionSignature =
+            `${mediaStatus.status_code}|${mediaStatus.status}`;
+
+        if (
+            mediaStatus.status_code
+            !== 4
+        ) {
+
+            currentDrive.disc = {
+                present: false,
+                audio: false,
+                track_count: 0,
+                length: null,
+                tracks: []
+            };
+
+            discStatus.textContent =
+                "No disc detected.";
+
+            ripStatus.textContent =
+                "Ready.";
+
+            updateRipButtonState();
+            updateEjectButtonState();
+            return;
+        }
+
+        ripStatus.textContent =
+            "Reading disc...";
+
+        const response =
+            await fetch(
+                `/api/drives/${
+                    encodeURIComponent(
+                        currentDrive.id
+                    )
+                }/disc`,
+                {
+                    cache: "no-store"
+                }
+            );
+
+        if (!response.ok) {
+            throw new Error(
+                `Disc read returned ${
+                    response.status
+                }`
+            );
+        }
+
+        const data =
+            await response.json();
+
+        currentDrive.disc =
+            data.disc || {};
+
+        const disc =
+            currentDrive.disc;
+
+        if (
+            !disc.present
+            || !disc.audio
+        ) {
+
+            discStatus.textContent =
+                "No readable audio CD detected.";
+
+            ripStatus.textContent =
+                "Ready.";
+
+            updateRipButtonState();
+            updateEjectButtonState();
+            return;
+        }
 
         discStatus.textContent =
-            "No disc detected.";
+            (
+                "Audio CD detected — "
+                + `${disc.track_count} tracks.`
+            );
+
+        currentTracks =
+            buildTracks(
+                disc.tracks || [],
+                []
+            );
+
+        renderTracks();
+
+        updateEjectButtonState();
+
+        const preferredMetadataSource =
+            metadataButton.value
+            || "musicbrainz";
+
+        await loadMetadata(
+            preferredMetadataSource
+        );
+
+        if (
+            preferredMetadataSource
+            !== "cdtext"
+        ) {
+            await probeCdTextAvailability();
+        }
 
         ripStatus.textContent =
             "Ready.";
 
         updateRipButtonState();
+        updateEjectButtonState();
 
-        return;
     }
+    catch (error) {
 
-    discStatus.textContent =
-        (
-            "Audio CD detected — "
-            + `${disc.track_count} tracks.`
+        console.error(
+            "Disc read failed:",
+            error
         );
 
-    currentTracks =
-        buildTracks(
-            disc.tracks || [],
-            []
-        );
+        discStatus.textContent =
+            "Unable to read disc.";
 
-    renderTracks();
+        ripStatus.textContent =
+            `Disc read error: ${
+                error.message
+            }`;
 
-    ripStatus.textContent =
-        "Ready.";
-
-    const preferredMetadataSource =
-        metadataButton.value
-        || "musicbrainz";
-
-    await loadMetadata(
-        preferredMetadataSource
-    );
-
-    if (
-        preferredMetadataSource
-        !== "cdtext"
-    ) {
-
-        await probeCdTextAvailability();
+        updateRipButtonState();
+        updateEjectButtonState();
     }
 }
 
@@ -2456,8 +2744,15 @@ async function loadMetadata(source = "musicbrainz") {
                     encodeURIComponent(source)
                 }`,
                 {
-                    cache:
-                        "no-store"
+                    method: "POST",
+                    cache: "no-store",
+                    headers: {
+                        "Content-Type":
+                            "application/json"
+                    },
+                    body: JSON.stringify({
+                        disc: currentDrive.disc
+                    })
                 }
             );
 
@@ -2557,14 +2852,67 @@ async function loadMetadata(source = "musicbrainz") {
                             index
                         );
 
+                    const releaseDetails = [];
+
+                    if (release.date) {
+                        releaseDetails.push(
+                            release.date
+                        );
+                    }
+
+                    if (release.country) {
+                        releaseDetails.push(
+                            release.country
+                        );
+                    }
+
+                    if (
+                        medium
+                        && medium.format
+                    ) {
+                        releaseDetails.push(
+                            medium.format
+                        );
+                    }
+
+                    if (release.label) {
+                        releaseDetails.push(
+                            release.label
+                        );
+                    }
+
+                    if (release.catalogue_number) {
+                        releaseDetails.push(
+                            release.catalogue_number
+                        );
+                    }
+
+                    if (release.disambiguation) {
+                        releaseDetails.push(
+                            release.disambiguation
+                        );
+                    }
+
+                    if (
+                        medium
+                        && medium.position
+                    ) {
+                        releaseDetails.push(
+                            `Disc ${medium.position}`
+                        );
+                    }
+
                     option.textContent =
                         (
                             `${release.artist || ""}`
                             + " — "
                             + `${release.title || ""}`
                             + (
-                                medium
-                                    ? ` · Disc ${medium.position}`
+                                releaseDetails.length
+                                    ? " · "
+                                        + releaseDetails.join(
+                                            " · "
+                                        )
                                     : ""
                             )
                         );
@@ -3981,7 +4329,7 @@ refreshButton.addEventListener(
 
 readDiscButton.addEventListener(
     "click",
-    loadDrives
+    readCurrentDisc
 );
 
 
@@ -4249,4 +4597,7 @@ updateOutputControls();
 
 updateRipModeDescription();
 
-loadDrives();
+loadDrives()
+    .finally(
+        startDiscDetection
+    );

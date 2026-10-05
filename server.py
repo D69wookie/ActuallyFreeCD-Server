@@ -22,6 +22,8 @@ import accuraterip
 import ripper
 
 from drive_discovery import find_cd_drives
+from drive_discovery import get_disc_info
+from drive_discovery import get_drive_media_status
 from cdtext import lookup_cdtext
 from musicbrainz import USER_AGENT
 from musicbrainz import lookup_disc
@@ -29,7 +31,7 @@ from musicbrainz import lookup_disc
 
 app = Flask(__name__)
 
-SERVER_VERSION = "1.0.4"
+SERVER_VERSION = "1.0.5"
 
 MUSIC_ROOT = Path(
     os.environ.get(
@@ -932,11 +934,14 @@ def public_job(
 # ============================================================
 
 def find_drive(
-    drive_id
+    drive_id,
+    read_disc=True,
 ):
 
     discovered = (
-        find_cd_drives()
+        find_cd_drives(
+            read_disc=read_disc
+        )
     )
 
     return next(
@@ -3958,7 +3963,9 @@ def drives():
     try:
 
         discovered = (
-            find_cd_drives()
+            find_cd_drives(
+                read_disc=False
+            )
         )
 
         return jsonify({
@@ -3996,13 +4003,76 @@ def drives():
         }), 500
 
 
+@app.route(
+    "/api/drives/"
+    "<drive_id>/media-status"
+)
+def drive_media_status(
+    drive_id
+):
+    try:
+        status = get_drive_media_status(
+            drive_id
+        )
+
+        if status is None:
+            return jsonify({
+                "error": "Drive not found",
+            }), 404
+
+        return jsonify(status)
+
+    except Exception as exc:
+        return jsonify({
+            "error": str(exc),
+        }), 500
+
+
+@app.route(
+    "/api/drives/"
+    "<drive_id>/disc"
+)
+def drive_disc(
+    drive_id
+):
+    try:
+        drive = find_drive(
+            drive_id,
+            read_disc=False,
+        )
+
+        if drive is None:
+            return jsonify({
+                "error": "Drive not found",
+                "drive_id": drive_id,
+            }), 404
+
+        disc = get_disc_info(
+            drive.get("device")
+        )
+
+        return jsonify({
+            "server": "ActuallyFreeCD Server",
+            "version": SERVER_VERSION,
+            "drive_id": drive_id,
+            "disc": disc,
+        })
+
+    except Exception as exc:
+        return jsonify({
+            "error": str(exc),
+            "drive_id": drive_id,
+        }), 500
+
+
 # ============================================================
 # MUSICBRAINZ
 # ============================================================
 
 @app.route(
     "/api/drives/"
-    "<drive_id>/metadata"
+    "<drive_id>/metadata",
+    methods=["GET", "POST"],
 )
 def drive_metadata(
     drive_id
@@ -4010,9 +4080,27 @@ def drive_metadata(
 
     try:
 
+        supplied_disc = None
+
+        if request.method == "POST":
+            payload = (
+                request.get_json(
+                    silent=True
+                )
+                or {}
+            )
+
+            supplied_disc = (
+                payload.get("disc")
+                or None
+            )
+
         drive = (
             find_drive(
-                drive_id
+                drive_id,
+                read_disc=(
+                    supplied_disc is None
+                ),
             )
         )
 
@@ -4026,9 +4114,13 @@ def drive_metadata(
                     drive_id,
             }), 404
 
-        disc = drive.get(
-            "disc",
-            {},
+        disc = (
+            supplied_disc
+            if supplied_disc is not None
+            else drive.get(
+                "disc",
+                {},
+            )
         )
 
         if not disc.get(
@@ -4700,7 +4792,10 @@ def eject_drive_device(
 
 @app.route("/api/drives/<drive_id>/eject", methods=["POST"])
 def eject_disc(drive_id):
-    drive = find_drive(drive_id)
+    drive = find_drive(
+        drive_id,
+        read_disc=False,
+    )
     if drive is None:
         return jsonify({"error": "Drive not found"}), 404
 

@@ -173,7 +173,73 @@ def get_disc_info(device_path):
 
 
 
-def find_cd_drives():
+def get_drive_media_status(drive_id):
+    """
+    Return the current physical media state without reading the TOC.
+
+    This deliberately avoids cdparanoia so it is cheap enough for
+    periodic browser polling.
+    """
+    import fcntl
+
+    CDROM_DRIVE_STATUS = 0x5326
+    CDSL_CURRENT = 0
+
+    status_names = {
+        0: "no_info",
+        1: "no_disc",
+        2: "tray_open",
+        3: "not_ready",
+        4: "disc_ok",
+    }
+
+    sys_block = Path("/sys/class/block")
+
+    if not sys_block.exists():
+        return None
+
+    for sr_path in sorted(sys_block.glob("sr*")):
+        sr_name = sr_path.name
+        device_path = DEVICE_ROOT / sr_name
+
+        if not device_path.exists():
+            continue
+
+        serial = get_serial(sr_name)
+        discovered_id = serial or sr_name
+
+        if str(discovered_id) != str(drive_id):
+            continue
+
+        fd = os.open(
+            str(device_path),
+            os.O_RDONLY | os.O_NONBLOCK,
+        )
+
+        try:
+            status = fcntl.ioctl(
+                fd,
+                CDROM_DRIVE_STATUS,
+                CDSL_CURRENT,
+            )
+        finally:
+            os.close(fd)
+
+        return {
+            "drive_id": str(discovered_id),
+            "device": str(device_path),
+            "status_code": int(status),
+            "status": status_names.get(
+                int(status),
+                "unknown",
+            ),
+            "present": int(status) == 4,
+        }
+
+    return None
+
+
+def find_cd_drives(read_disc=True):
     drives = []
 
     sys_block = Path("/sys/class/block")
@@ -218,7 +284,17 @@ def find_cd_drives():
             "device": str(device_path),
             "sg_device": sg_device,
 
-            "disc": get_disc_info(device_path),
+            "disc": (
+                get_disc_info(device_path)
+                if read_disc
+                else {
+                    "present": False,
+                    "audio": False,
+                    "track_count": 0,
+                    "length": None,
+                    "tracks": [],
+                }
+            ),
         }
 
         drives.append(drive)
